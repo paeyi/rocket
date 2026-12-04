@@ -1,0 +1,342 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<title>ASCII Fireworks — 24 Point Choreography</title>
+<style>
+html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#000000}
+canvas{display:block;width:100vw;height:100vh;background:#000000}
+</style>
+</head>
+<body>
+<canvas id="fireworks" aria-label="ASCII fireworks animation"></canvas>
+<script>
+"use strict";
+(() => {
+  const canvas = document.getElementById("fireworks");
+  const ctx = canvas.getContext("2d", { alpha: false });
+  if (!ctx) {
+    document.body.innerHTML = '<p style="color:white">Canvas를 지원하는 브라우저에서 열어주세요.</p>';
+    return;
+  }
+
+  const palette = ["#ffffff","#ff3030","#35e85b","#368bff","#ffe53b"];
+  // Randomized launch positions and trajectories; preserve the current burst style.
+  const rockets = [];
+  const bursts = [];
+  let sequence = 0, lastLaunch = 0, launchDelay = 2100;
+  let lastColor = -1;
+  let W=0,H=0, cols=0, rows=0, cellW=8, cellH=12;
+
+  function resize(){
+    const dpr=Math.min(window.devicePixelRatio||1,2);
+    W=window.innerWidth; H=window.innerHeight;
+    canvas.width=Math.max(1,Math.floor(W*dpr));
+    canvas.height=Math.max(1,Math.floor(H*dpr));
+    ctx.setTransform(dpr,0,0,dpr,0,0);
+    cellW=Math.max(4,Math.min(8,W/140));
+    cellH=cellW*1.32;
+    cols=Math.max(45,Math.floor(W/cellW));
+    rows=Math.max(30,Math.floor(H/cellH));
+    ctx.fillStyle="#000000";ctx.fillRect(0,0,W,H);
+  }
+  // Plan each burst target before launch. Keep recent targets and currently
+  // active burst/rocket targets apart so rapid launches don't stack in one spot.
+  const recentTargets = [];
+  function chooseTarget(){
+    const now=performance.now();
+    while(recentTargets.length && now-recentTargets[0].time>8500) recentTargets.shift();
+
+    const occupied=[];
+    for(const b of bursts) occupied.push({x:b.x/W,y:b.y/H});
+    for(const r of rockets) occupied.push({x:r.tx/W,y:r.ty/H});
+    for(const q of recentTargets) occupied.push({x:q.x,y:q.y});
+
+    let best=null,bestScore=-1;
+    for(let k=0;k<65;k++){
+      const candidate={x:0.10+Math.random()*0.80,y:0.055+Math.random()*0.40};
+      // Distance in normalized coordinates; slightly weight horizontal
+      // spacing because blast shapes are approximately circular on screen.
+      let nearest=Infinity;
+      for(const p of occupied){
+        const dx=(candidate.x-p.x)*W;
+        const dy=(candidate.y-p.y)*H;
+        nearest=Math.min(nearest,Math.sqrt(dx*dx+dy*dy));
+      }
+      if(nearest>bestScore){bestScore=nearest;best=candidate;}
+      if(nearest>Math.min(W,H)*0.34) break;
+    }
+    const target=best || {x:.5,y:.22};
+    recentTargets.push({x:target.x,y:target.y,time:now});
+    return target;
+  }
+
+  function launch(now){
+    const target=chooseTarget();
+    const tx=Math.max(W*.07,Math.min(W*.93,W*target.x));
+    const ty=Math.max(H*.055,Math.min(H*.46,H*target.y));
+
+    // Launch from beneath the selected burst target with a near-vertical path.
+    // Limit horizontal displacement to about 20% of the vertical travel
+    // (roughly within 11 degrees of vertical), avoiding flat diagonal rockets.
+    const sy=H-3;
+    const verticalTravel=Math.max(1,sy-ty);
+    const maxDx=Math.min(W*0.12,verticalTravel*0.20);
+    const sx=Math.max(W*0.04,Math.min(W*0.96,tx+(Math.random()*2-1)*maxDx));
+    let ci=(lastColor+1+Math.floor(Math.random()*4))%palette.length;
+    lastColor=ci;
+
+    const travel=Math.max(H*.28,sy-ty);
+    const duration=Math.max(34,Math.min(68,travel/(2.8+Math.random()*0.5)));
+    rockets.push({
+      x:sx,y:sy,tx,ty,
+      vx:(tx-sx)/duration,
+      vy:-(sy-ty)/duration,
+      age:0,duration,color:palette[ci],trail:[]
+    });
+    lastLaunch=now;
+    // Previously 2200–2850 ms; now ~880–1140 ms (about 2.5× as frequent).
+    launchDelay=440+Math.random()*130;
+  }
+  function burst(x,y,color){
+    const maxR=0.8*Math.min(W*.13,H*.22,Math.max(34,W*.12));
+    const parts=[];
+    // Two clean circular outlines, plus a restrained filled core.
+    for(let ring=0;ring<2;ring++){
+      const count=ring?84:62, radius=maxR*(ring?1:.68);
+      for(let i=0;i<count;i++){
+        const a=2*Math.PI*i/count+(ring*.018);
+        parts.push({a,r:radius*(.97+Math.random()*.06),kind:"ring",
+          glyph:ring?"*":"+",phase:Math.random()*Math.PI*2});
+      }
+    }
+    for(let i=0;i<95;i++){
+      const a=Math.random()*Math.PI*2,r=maxR*Math.sqrt(Math.random())*.82;
+      parts.push({a,r,kind:"core",glyph:r<maxR*.25?"·":r<maxR*.5?".":"+",phase:Math.random()*6.28});
+    }
+    for(let i=0;i<22;i++){
+      const a=Math.random()*Math.PI*2;
+      parts.push({a,r:maxR*(.85+Math.random()*.35),kind:"spark",glyph:"✦",phase:Math.random()*6.28});
+    }
+    bursts.push({x,y,color,parts,age:0,duration:43+Math.random()*6,gravity:.006+Math.random()*.009});
+  }
+  function drawGlyph(x,y,g,color,alpha=1){
+    if(x<-cellW||x>W+cellW||y<-cellH||y>H+cellH)return;
+    ctx.globalAlpha=alpha;
+    ctx.fillStyle=color;
+    ctx.fillText(g,Math.round(x/cellW)*cellW,Math.round(y/cellH)*cellH);
+  }
+  // Stylized text-art interpretation of the reference photo: red suspension
+  // bridge, two towers, curved cables, deck, harbor lights and water reflection.
+  // It is drawn only with glyphs on the canvas; no photograph/PNG is used.
+  function drawAsciiBridge(){
+    // Raise the whole bridge-and-harbor artwork by 8% of viewport height.
+    ctx.save();
+    ctx.translate(0, -H * 0.08 - cellH * 2);
+    const red="#ff3434", dimRed="#a51d25", warm="#d8a06a", water="#6e2630";
+    const deckY=H*.855, towerA=W*.335, towerB=W*.735;
+    const towerTopA=H*.695, towerTopB=H*.765;
+    const towerBase=H*.925;
+    const char=(x,y,g,c,a=0.92)=>drawGlyph(x,y,g,c,a);
+
+    // Deck and lattice-like girder.
+    for(let x=W*.025;x<W*.98;x+=cellW){
+      char(x,deckY,"=",red,.9);
+      char(x,deckY+cellH*.72,"-"," #".trim(),.48);
+      if(Math.round(x/cellW)%3===0)char(x,deckY+cellH*.30,"+",dimRed,.75);
+    }
+    // Tower columns, cross-bracing, caps and feet.
+    for(const [tx,top] of [[towerA,towerTopA],[towerB,towerTopB]]){
+      for(let y=top;y<=towerBase;y+=cellH){
+        char(tx-cellW*.65,y,"|",red,1);
+        char(tx+cellW*.65,y,"|",red,1);
+      }
+      char(tx,top-cellH*.25,"^","#ff5b48",1);
+      char(tx,top+cellH*1.1,"+",red,1);
+      char(tx,deckY-cellH*.1,"H",red,.9);
+      char(tx,towerBase,"#","#b82029",.95);
+      for(let y=top+cellH*2;y<deckY;y+=cellH*2){
+        char(tx-cellW*.65,y,"/",dimRed,.8);
+        char(tx+cellW*.65,y,"\\",dimRed,.8);
+      }
+    }
+
+    // Main suspension cables, sampled as ASCII slashes along smooth arcs.
+    function cable(x1,y1,x2,y2,sag,flip=false){
+      const steps=Math.max(28,Math.floor((x2-x1)/cellW));
+      for(let i=0;i<=steps;i++){
+        const t=i/steps,x=x1+(x2-x1)*t;
+        const y=y1+(y2-y1)*t+sag*Math.sin(Math.PI*t);
+        const glyph=flip?(t<.5?"\\":"/"):(t<.5?"/":"\\");
+        char(x,y,glyph,red,.92);
+      }
+    }
+    cable(W*.055,towerTopA+cellH*1.0,towerA,towerTopA, H*.105);
+    cable(towerA,towerTopA,towerB,towerTopB,H*.075);
+    cable(towerB,towerTopB,W*.96,H*.89,H*.055,true);
+    // Vertical suspension hangers from cables to the deck.
+    for(let i=0;i<=46;i++){
+      const t=i/46,x=W*.055+(W*.905)*t;
+      let cableY;
+      if(x<=towerA){
+        const q=(x-W*.055)/(towerA-W*.055);
+        cableY=towerTopA+cellH+H*.105*Math.sin(Math.PI*q);
+      }else if(x<=towerB){
+        const q=(x-towerA)/(towerB-towerA);
+        cableY=towerTopA+(towerTopB-towerTopA)*q+H*.075*Math.sin(Math.PI*q);
+      }else{
+        const q=(x-towerB)/(W*.96-towerB);
+        cableY=towerTopB+(H*.89-towerTopB)*q+H*.055*Math.sin(Math.PI*q);
+      }
+      for(let y=cableY+cellH;y<deckY-cellH*.35;y+=cellH*2.2)
+        char(x,y,"|",dimRed,.62);
+    }
+
+    // Small harbor skyline and lamps beneath the deck.
+    for(let i=0;i<34;i++){
+      const x=W*.025+(W*.95)*i/33;
+      const buildingH=H*(.018+((i*7)%11)/500);
+      for(let y=deckY+cellH;y<deckY+buildingH;y+=cellH*1.6)
+        char(x,y,(i%4===0)?"#":"_", "#641b22",.48);
+      if(i%3===0)char(x,deckY+buildingH,".","#ffc17d",.9);
+    }
+    // Water surface and restrained red reflections.
+    for(let x=W*.02;x<W*.99;x+=cellW*1.6){
+      const phase=Math.sin((x/W)*31);
+      char(x,H*.945+phase*cellH,"~",water,.42);
+      if(Math.round(x/cellW)%7===0)
+        char(x,H*.975,"~",dimRed,.34);
+    }
+    ctx.restore();
+  }
+
+  function frame(now){
+    ctx.globalAlpha=1;
+    ctx.fillStyle="#000000";
+    ctx.fillRect(0,0,W,H);
+    drawAsciiBridge();
+    ctx.font=`bold ${cellH}px "Courier New", monospace`;
+    ctx.textAlign="center";ctx.textBaseline="middle";ctx.shadowBlur=2.5;ctx.shadowColor="#ffffff";
+
+    // Broad, evenly spread starfield across the sky and background.
+    // A seeded pseudo-random layout keeps stars stable between frames.
+    ctx.shadowBlur=0;
+    if(!window.__asciiStarfield){
+      let seed=847291;
+      const rand=()=>{seed=(seed*16807)%2147483647;return (seed-1)/2147483646;};
+      window.__asciiStarfield=Array.from({length:105},()=>({
+        x:.025+rand()*.95,y:.025+rand()*.79,
+        glyph:["·","+","*","." ][Math.floor(rand()*4)],
+        phase:rand()*Math.PI*2,brightness:.35+rand()*.55
+      }));
+    }
+    for(const s of window.__asciiStarfield){
+      const shimmer=.72+.28*Math.sin(now*.0012+s.phase);
+      drawGlyph(W*s.x,H*s.y,s.glyph,"#d5def4",s.brightness*shimmer);
+    }
+
+    // Re-render the moon as a compact, structured ASCII lunar medallion:
+    // a luminous disc with a defined edge, shaded terrain bands and craters.
+    // This replaces the previous dot-filled/glowing sphere treatment.
+    const maxFireworkRadius=.8*Math.min(W*.13,H*.22,Math.max(34,W*.12));
+    const moonR=maxFireworkRadius*.70;
+    const moonX=W*.105+moonR, moonY=H*.105+moonR;
+    const moonScale=.96+.025*Math.sin(now*.00055);
+    ctx.save();
+
+    // Soft, stationary outer aura made from four subtle glyph rings.
+    ctx.shadowBlur=Math.max(4,moonR*.20);
+    ctx.shadowColor="rgba(218,229,255,0.55)";
+    for(let layer=0;layer<4;layer++){
+      const rr=moonR*(1.10+layer*.13), n=54+layer*12;
+      for(let i=0;i<n;i++){
+        if((i+layer*2)%4!==0)continue;
+        const a=2*Math.PI*i/n;
+        drawGlyph(moonX+Math.cos(a)*rr,moonY+Math.sin(a)*rr,
+          layer===0?"·":".","#aebcda",.20-layer*.035);
+      }
+    }
+
+    // Glyph-rendered spherical surface: shaded edge, visible terrain bands,
+    // and individually positioned craters instead of random-looking dots.
+    const craterList=[
+      [-.34,-.28,.12], [.28,-.20,.17], [-.08,.10,.20],
+      [.38,.36,.10], [-.42,.34,.08], [.12,-.48,.07]
+    ];
+    const step=Math.max(cellW*.78,3.8);
+    for(let gy=-moonR;gy<=moonR;gy+=step){
+      for(let gx=-moonR;gx<=moonR;gx+=step){
+        const nx=gx/moonR, ny=gy/moonR;
+        const d=Math.sqrt(nx*nx+ny*ny);
+        if(d>moonScale)continue;
+        const edge=d>.88?"·":d>.72?"░":"";
+        let glyph,shade;
+        const terrain=Math.sin(nx*8+ny*3)*.45+
+                      Math.cos(ny*9-nx*2)*.32+
+                      Math.sin((nx+ny)*13)*.18;
+        if(edge){glyph=edge;shade="#c6c5bd";}
+        else if(terrain>.42){glyph="▓";shade="#fffbe8";}
+        else if(terrain>.08){glyph="▒";shade="#efecdf";}
+        else if(terrain>-.30){glyph="░";shade="#dcd9ce";}
+        else {glyph="·";shade="#bdbbb2";}
+        // Dark crater rims and pale crater centers.
+        for(const [cx,cy,cr] of craterList){
+          const cd=Math.hypot(nx-cx,ny-cy);
+          if(cd<cr*.72){glyph="○";shade="#b8b6ac";break;}
+          if(cd<cr){glyph="·";shade="#f8f4e5";break;}
+        }
+        drawGlyph(moonX+gx,moonY+gy,glyph,shade,
+          Math.max(.48,1-d*.25));
+      }
+    }
+
+    // A thin highlight arc and a small four-point sparkle give it a clean,
+    // illustrated celestial look without resembling a fireworks burst.
+    for(let i=0;i<19;i++){
+      const a=-Math.PI*.78+i*(Math.PI*.48/18);
+      drawGlyph(moonX+Math.cos(a)*moonR*.91,
+        moonY+Math.sin(a)*moonR*.91,"·","#fffdf0",.68);
+    }
+    drawGlyph(moonX+moonR*.83,moonY-moonR*.60,"✧","#fff8df",.78);
+    ctx.restore();
+
+    ctx.shadowBlur=2.5;
+    ctx.shadowColor="#ffffff";
+
+    if(!lastLaunch || now-lastLaunch>=launchDelay)launch(now);
+
+    for(let i=rockets.length-1;i>=0;i--){
+      const r=rockets[i];r.age++;r.x+=r.vx;r.y+=r.vy;
+      r.trail.push([r.x,r.y]);if(r.trail.length>9)r.trail.shift();
+      r.trail.forEach((pt,j)=>drawGlyph(pt[0],pt[1],j<5?".":"|",r.color,.18+j*.075));
+      drawGlyph(r.x,r.y,"@",r.color,1);
+      if(r.y<=r.ty||r.age>=r.duration){
+        burst(r.x,r.y,r.color);rockets.splice(i,1);
+      }
+    }
+    for(let i=bursts.length-1;i>=0;i--){
+      const b=bursts[i];b.age++;
+      const t=Math.min(1,b.age/25),ease=1-Math.pow(1-t,3);
+      const fade=Math.max(0,1-(b.age-27)/(b.duration-27));
+      b.parts.forEach((p,j)=>{
+        const radius=p.r*ease;
+        const drift=Math.max(0,b.age-24);
+        const x=b.x+Math.cos(p.a)*radius+Math.cos(p.a)*drift*.07;
+        const y=b.y+Math.sin(p.a)*radius+drift*.14+b.gravity*drift*drift;
+        let color=p.kind==="ring"&&j<62?"#ffffff":b.color;
+        if(p.kind==="core"&&p.r<18)color="#ffe53b";
+        const twinkle=p.kind==="spark"?(Math.sin(b.age*.6+p.phase)>.1):true;
+        drawGlyph(x,y,twinkle?p.glyph:".",color,fade*(p.kind==="spark"?.9:.82));
+      });
+      if(b.age>=b.duration)bursts.splice(i,1);
+    }
+    requestAnimationFrame(frame);
+  }
+  window.addEventListener("resize",resize,{passive:true});
+  resize();
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
